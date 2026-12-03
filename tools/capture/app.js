@@ -1,12 +1,15 @@
-// HE Capture wizard. Classic script: protocol.js must load first and set window.HECapture.
+// HE Capture wizard. Classic script: protocol.js and pcap.js must load first and set window.HECapture and window.HEPcap.
 (function () {
   'use strict';
 
   var HC = window.HECapture;
+  var PC = window.HEPcap;
   var TOTAL_STEPS = 6;
   var FEATURE_TIMEOUT_MS = 2000;
   var LISTEN_MS = 5000;
+  var LISTEN_TABLE_MS = 500;
   var ANALOG_WAIT_MS = 20000;
+  var MAX_PCAP_BYTES = 200 * 1024 * 1024;
   var PRESS_HIGH = 60;
   var PRESS_LOW = 10;
   var ISSUE_URL = 'https://github.com/adapt-to-it/he-analog-gamepad/issues/new?title=';
@@ -23,6 +26,7 @@
   var sampleHook = null;    // receives parsed analog samples during steps 4-5
   var keyListener = null;   // capture-phase keydown while mapping
   var mapCtx = null;        // working data for step 5
+  var listenStart = 0;      // Date.now() when listen mode started, 0 when off
 
   // ---------- DOM helpers ----------
 
@@ -97,11 +101,19 @@
     }
   }
 
+  // Adds the time since listen mode started to state.listen.durationMs.
+  function stopListening() {
+    if (!listenStart) return;
+    state.listen.durationMs += Date.now() - listenStart;
+    listenStart = 0;
+  }
+
   function show(step, nodes) {
     token += 1;
     timers.forEach(function (id) { clearTimeout(id); });
     timers = [];
     setKeyListener(false);
+    stopListening();
     sampleHook = null;
     mapCtx = null;
     progress.hidden = !step;
@@ -164,6 +176,11 @@
     var index = hidDevices.indexOf(event.target);
     var data = event.data;
     if (analogOn) state.analogTest.reportsSeen += 1;
+    if (listenStart) {
+      state.listen.reportsSeen += 1;
+      HC.trackReport(state.listen.stats, 'webhid', index, event.reportId,
+        new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+    }
     HC.pushRaw(state, { t: Date.now(), device: index, reportId: event.reportId, hex: HC.toHex(data) });
     if (sampleHook) {
       var sample = HC.parseAnalogReport(data);
@@ -190,6 +207,11 @@
     if (!analogOn) return Promise.resolve([]);
     analogOn = false;
     return sendToDevices(state.analogTest.enabledOn, false).then(function (r) { return r.errors; });
+  }
+
+  // Hex text from PC.parseCapture ("1b 05 01") to bytes.
+  function hexBytes(hex) {
+    return Uint8Array.from(hex.split(' '), function (h) { return parseInt(h, 16); });
   }
 
   // ---------- steps ----------
@@ -340,11 +362,7 @@
     var known = state.devices.some(function (d) { return d.vendorId === HC.KNOWN_VENDOR_ID; });
     if (!known) {
       state.analogTest.attempted = false;
-      show(4, [
-        el('h2', { text: 'Analog test skipped' }),
-        para('The analog test only works with HE keyboards. This tool does not send commands to other brands, so nothing was sent to your keyboard.'),
-        btn('Continue to export', stepExport)
-      ]);
+      stepListen();
       return;
     }
 
@@ -354,11 +372,13 @@
     var startBtn = btn('Start analog test', start);
     var toMapping = btn('Continue to mapping', stepMapping);
     var toExport = btn('Continue to export', stepExport);
+    var advancedBtn = btn('Advanced capture', stepListen, 'secondary');
     var finished = false;
     var waitId = null;
 
     toMapping.hidden = true;
     toExport.hidden = true;
+    advancedBtn.hidden = true;
     startBtn.disabled = true;
     consent.addEventListener('change', function () { startBtn.disabled = !consent.checked; });
 
@@ -370,7 +390,8 @@
       bar.node,
       status,
       toMapping,
-      toExport
+      toExport,
+      advancedBtn
     ]);
 
     function onSample(sample) {
@@ -393,6 +414,7 @@
       startBtn.disabled = true;
       setMessage(status, reason + ' The standard analog mode did not respond. The advanced procedure is needed: see intercept_webhid.js in the repo.', true);
       toExport.hidden = false;
+      advancedBtn.hidden = false;
     }
 
     async function start() {
@@ -428,6 +450,139 @@
       sampleHook = onSample;
       setMessage(status, 'Press W slowly all the way down, then release.');
       waitId = later(function () { analogFailed('No analog data arrived within 20 seconds.'); }, ANALOG_WAIT_MS);
+    }
+  }
+
+  // Step 4 (no HE keyboard, or the analog test failed): listen to the reports the vendor software makes.
+  function stepListen() {
+    var toggleBtn = btn('Start listening', toggleListen);
+    var status = messageBox();
+    var body = el('tbody');
+    var table = el('table', { class: 'listen' }, [
+      el('thead', null, [el('tr', null, ['Device', 'Report', 'Count', 'Length', 'Varying bytes'].map(function (h) {
+        return el('th', { text: h });
+      }))]),
+      body
+    ]);
+
+    show(4, [
+      el('h2', { text: 'Advanced capture' }),
+      para('Open the vendor software (for example Armoury Crate) on its key travel or actuation page, or on its calibration page. Press keys slowly, then change the actuation point once.'),
+      para('Nothing is sent to the keyboard. Do not type passwords while listening.'),
+      toggleBtn,
+      el('div', { class: 'table-wrap' }, [table]),
+      status,
+      btn('Next', stepUsb)
+    ]);
+    renderTable();
+
+    function renderTable() {
+      body.replaceChildren.apply(body, state.listen.stats.map(function (s) {
+        var dev = state.devices[s.device];
+        return el('tr', null, [
+          el('td', { text: dev ? dev.productName : 'device ' + s.device }),
+          el('td', { text: String(s.reportId) }),
+          el('td', { text: String(s.count) }),
+          el('td', { text: String(s.length) }),
+          el('td', { text: HC.varyingBytes(s) || '-' })
+        ]);
+      }));
+    }
+
+    function tick() {
+      renderTable();
+      if (listenStart) later(tick, LISTEN_TABLE_MS);
+    }
+
+    function toggleListen() {
+      if (listenStart) {
+        stopListening();
+        toggleBtn.textContent = 'Start listening';
+        renderTable();
+        setMessage(status, 'Stopped. Press Start listening to keep going.');
+        return;
+      }
+      listenStart = Date.now();
+      state.listen.attempted = true;
+      toggleBtn.textContent = 'Stop listening';
+      setMessage(status, 'Listening. Press keys in the vendor software.');
+      tick();
+    }
+  }
+
+  // Step 5 (optional, after listen mode): read a USBPcap capture made with Wireshark on Windows.
+  function stepUsb() {
+    var status = messageBox();
+    var results = el('div', { class: 'usb-results' });
+    var input = el('input', { type: 'file', id: 'pcap', accept: '.pcapng,.pcap', on: { change: readFile } });
+    var skipBtn = btn('Skip', stepExport, 'secondary');
+    var exportBtn = btn('Continue to export', stepExport);
+    exportBtn.disabled = true;
+
+    show(5, [
+      el('h2', { text: 'USB capture (optional)' }),
+      el('ol', { class: 'steps' }, [
+        el('li', { text: 'Install Wireshark with the USBPcap option ticked.' }),
+        el('li', { text: 'Start a capture on the USBPcap interface that shows traffic when you press keys on the keyboard.' }),
+        el('li', { text: 'Keep "Inject already connected devices descriptors" on.' }),
+        el('li', { text: 'Repeat the same actions in the vendor software.' }),
+        el('li', { text: 'Stop the capture, then choose File > Save As and save it as .pcapng.' })
+      ]),
+      para("Only the keyboard's packets are kept. Nothing is uploaded: the file is read in this browser."),
+      field('Capture file (.pcapng or .pcap)', input),
+      status,
+      results,
+      el('div', { class: 'row' }, [skipBtn, exportBtn])
+    ]);
+
+    function showResults(s) {
+      results.replaceChildren.apply(results, [
+        el('p', { text: 'Matched devices:' }),
+        el('ul', { class: 'devices' }, s.matched.map(function (d) {
+          return el('li', null, [
+            el('strong', { text: 'bus ' + d.bus + ', address ' + d.address }),
+            el('span', { text: d.vid + ':' + d.pid })
+          ]);
+        })),
+        para('Packets kept: ' + s.packets.length + '. Dropped: ' + s.packetsDropped + '.'),
+        para('Unique commands sent to the keyboard: ' + s.commands.length + '.'),
+        s.truncated ? para('The file ended early. The packets before the cut are kept.') : null
+      ].filter(Boolean));
+    }
+
+    async function readFile() {
+      var my = token;
+      var file = input.files[0];
+      if (!file) return;
+      state.usbCapture = null;
+      exportBtn.disabled = true;
+      results.replaceChildren();
+      if (file.size > MAX_PCAP_BYTES) {
+        setMessage(status, 'This file is over 200 MB. Capture a shorter session and save it again.', true);
+        return;
+      }
+
+      setMessage(status, 'Reading the capture in this browser...');
+      var summary = null;
+      try {
+        var parsed = PC.parseCapture(await file.arrayBuffer());
+        var dev = state.devices[0];
+        summary = PC.summarizeCapture(parsed, dev.vendorId, dev.productId, file.name);
+      } catch (err) {
+        if (my === token) setMessage(status, err && err.message ? err.message : String(err), true);
+        return;
+      }
+      if (my !== token) return;
+
+      var inStats = [];
+      summary.packets.forEach(function (p) {
+        if (p.dir !== 'in' || p.transfer === 'control') return;
+        HC.trackReport(inStats, 'usb', p.address, p.endpoint, hexBytes(p.hex));
+      });
+      state.usbCapture = Object.assign({}, summary, { inStats: inStats });
+      showResults(summary);
+      exportBtn.disabled = false;
+      setMessage(status, 'Capture read. Continue to export.');
     }
   }
 
@@ -637,6 +792,13 @@
       show(0, [
         el('h2', { text: 'Files missing' }),
         el('div', { class: 'message error', role: 'alert', text: 'protocol.js did not load. Keep all files of tools/capture in the same folder and reload the page.' })
+      ]);
+      return;
+    }
+    if (!PC) {
+      show(0, [
+        el('h2', { text: 'Files missing' }),
+        el('div', { class: 'message error', role: 'alert', text: 'pcap.js did not load. Keep all files of tools/capture in the same folder and reload the page.' })
       ]);
       return;
     }

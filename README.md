@@ -202,6 +202,15 @@ The page only reads the keyboard. On Attack Shark / Sonix keyboards (VID `0x3151
 
 Keyboards with the same Sonix chipset (VID `0x3151`) and a similar vendor-specific HID interface are likely compatible.
 
+### Keyboards from other vendors
+
+For other brands (for example ASUS ROG), the page cannot switch on analog mode, because only the vendor's own software knows the command. It runs an advanced capture instead:
+
+1. **Listen mode.** Open the vendor software (for example Armoury Crate) on its key travel, actuation or calibration page, then click **Start listening** and press keys slowly. The page records every report the keyboard sends and shows which bytes change. It sends nothing to the keyboard.
+2. **USB capture (optional, Windows).** Install [Wireshark](https://www.wireshark.org/) with the USBPcap component, capture on the USBPcap interface the keyboard is on, repeat the same actions in the vendor software, and save the capture as `.pcapng`. Load the file in the page: it is read in the browser and nothing is uploaded. Only the packets of your keyboard (matched by VID and PID) go into the JSON. This shows the commands the vendor software sends, which listen mode cannot see.
+
+Do not type passwords while listening or capturing: key presses on the keyboard are part of the data.
+
 ---
 
 The sections below are for advanced users and contributors.

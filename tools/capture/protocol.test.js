@@ -158,3 +158,101 @@ test('pushRaw keeps MAX_RAW_LOG entries and counts the dropped ones', () => {
   assert.strictEqual(state.rawLog[API.MAX_RAW_LOG - 1].hex, '1b');
   assert.strictEqual(state.rawDropped, 1);
 });
+
+test('newState starts with an idle listen state and no USB capture', () => {
+  const state = API.newState();
+  assert.deepStrictEqual(state.listen, { attempted: false, durationMs: 0, reportsSeen: 0, stats: [] });
+  assert.strictEqual(state.usbCapture, null);
+});
+
+test('trackReport creates one entry per source, device and report ID', () => {
+  const stats = [];
+  API.trackReport(stats, 'webhid', 0, 5, new Uint8Array([0x1b, 1, 2]));
+  API.trackReport(stats, 'webhid', 0, 5, new Uint8Array([0x1b, 3, 2]));
+  API.trackReport(stats, 'webhid', 1, 5, new Uint8Array([0x1b]));
+  API.trackReport(stats, 'usb', 0, 5, new Uint8Array([0x1b]));
+  assert.strictEqual(stats.length, 3);
+  assert.strictEqual(stats[0].count, 2);
+  assert.strictEqual(stats[1].count, 1);
+  assert.strictEqual(stats[2].source, 'usb');
+});
+
+test('trackReport sets min and max per byte index and keeps the longest length', () => {
+  const stats = [];
+  API.trackReport(stats, 'webhid', 0, 5, new Uint8Array([0x1b, 9, 4]));
+  API.trackReport(stats, 'webhid', 0, 5, new Uint8Array([0x1b, 2, 4, 7, 8]));
+  API.trackReport(stats, 'webhid', 0, 5, new Uint8Array([0x1b, 5]));
+  const s = stats[0];
+  assert.deepStrictEqual(s.min, [0x1b, 2, 4, 7, 8]);
+  assert.deepStrictEqual(s.max, [0x1b, 9, 4, 7, 8]);
+  assert.strictEqual(s.length, 5);
+  assert.strictEqual(s.count, 3);
+});
+
+test('varyingBytes lists byte index ranges where min differs from max', () => {
+  const s = {
+    source: 'webhid', device: 0, reportId: 5, count: 2, length: 8,
+    min: [0x1b, 0, 0, 0, 5, 0, 0, 1],
+    max: [0x1b, 3, 3, 3, 5, 0, 0, 2],
+  };
+  assert.strictEqual(API.varyingBytes(s), '1-3, 7');
+});
+
+test('varyingBytes returns empty string when no byte varies', () => {
+  const s = { source: 'usb', device: 2, reportId: 1, count: 1, length: 2, min: [1, 2], max: [1, 2] };
+  assert.strictEqual(API.varyingBytes(s), '');
+});
+
+test('buildIssueSummary reports listen mode as not attempted by default', () => {
+  const text = API.buildIssueSummary(API.newState());
+  assert.ok(text.includes('### Listen mode\n\n- Result: not attempted'));
+  assert.ok(!text.includes('| Source | Device |'));
+});
+
+test('buildIssueSummary prints listen reports with duration and stats table', () => {
+  const state = API.newState();
+  state.listen.attempted = true;
+  state.listen.durationMs = 2500;
+  state.listen.reportsSeen = 4;
+  API.trackReport(state.listen.stats, 'webhid', 0, 5, new Uint8Array([0x1b, 1, 2]));
+  API.trackReport(state.listen.stats, 'webhid', 0, 5, new Uint8Array([0x1b, 3, 2]));
+  const text = API.buildIssueSummary(state);
+  assert.ok(text.includes('- Reports seen: 4 in 2.5 s'));
+  assert.ok(text.includes('| Source | Device | Report | Count | Length | Varying bytes |'));
+  assert.ok(text.includes('| webhid | 0 | 5 | 2 | 3 | 1 |'));
+});
+
+test('buildIssueSummary prints USB capture none when there is no capture', () => {
+  const text = API.buildIssueSummary(API.newState());
+  assert.ok(text.includes('### USB capture\n\n- None'));
+});
+
+test('buildIssueSummary prints the USB capture summary and first 10 commands', () => {
+  const state = API.newState();
+  const commands = [];
+  for (let i = 0; i < 12; i++) {
+    commands.push({ transfer: 'control', endpoint: 0, hex: '1b 0' + (i % 10), count: i + 1, firstT: i });
+  }
+  const inStats = [];
+  API.trackReport(inStats, 'usb', 4, 1, new Uint8Array([0x05, 0x10, 0x00]));
+  API.trackReport(inStats, 'usb', 4, 1, new Uint8Array([0x05, 0x20, 0x00]));
+  state.usbCapture = {
+    fileName: 'capture-a.pcapng',
+    packetsTotal: 321,
+    matched: [{ bus: 2, address: 4, vid: '0x3151', pid: '0x5030' }],
+    commands: commands,
+    packets: [],
+    packetsDropped: 0,
+    truncated: false,
+    inStats: inStats,
+  };
+  const text = API.buildIssueSummary(state);
+  assert.ok(text.includes('- File: capture-a.pcapng'));
+  assert.ok(text.includes('- Packets total: 321'));
+  assert.ok(text.includes('- Matched: bus 2 address 4'));
+  assert.ok(text.includes('- Unique commands: 12'));
+  assert.ok(text.includes('- OUT control ep 0 ×1: `1b 00`'));
+  assert.ok(text.includes('- OUT control ep 0 ×10: `1b 09`'));
+  assert.ok(!text.includes('- OUT control ep 0 ×11:'));
+  assert.ok(text.includes('| usb | 4 | 1 | 2 | 3 | 1 |'));
+});

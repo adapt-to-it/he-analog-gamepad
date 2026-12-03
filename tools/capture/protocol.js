@@ -148,18 +148,62 @@
     state.rawLog.push(entry);
   }
 
+  // Adds one payload to the stream (source+device+reportId) and updates its byte min/max.
+  function trackReport(stats, source, device, reportId, bytes) {
+    var entry = null;
+    for (var k = 0; k < stats.length; k++) {
+      var s = stats[k];
+      if (s.source === source && s.device === device && s.reportId === reportId) {
+        entry = s;
+        break;
+      }
+    }
+    if (!entry) {
+      entry = { source: source, device: device, reportId: reportId, count: 0, length: 0, min: [], max: [] };
+      stats.push(entry);
+    }
+    entry.count += 1;
+    entry.length = Math.max(entry.length, bytes.length);
+    for (var b = 0; b < bytes.length; b++) {
+      if (b >= entry.min.length) {
+        entry.min.push(bytes[b]);
+        entry.max.push(bytes[b]);
+      } else {
+        if (bytes[b] < entry.min[b]) entry.min[b] = bytes[b];
+        if (bytes[b] > entry.max[b]) entry.max[b] = bytes[b];
+      }
+    }
+  }
+
+  // Byte indices where min != max, as ranges: "1-3, 7". "" if none.
+  function varyingBytes(s) {
+    var ranges = [];
+    var start = -1;
+    for (var b = 0; b <= s.min.length; b++) {
+      var varies = b < s.min.length && s.min[b] !== s.max[b];
+      if (varies && start < 0) start = b;
+      if (!varies && start >= 0) {
+        ranges.push(start === b - 1 ? String(start) : start + '-' + (b - 1));
+        start = -1;
+      }
+    }
+    return ranges.join(', ');
+  }
+
   function newState() {
     return {
       userInfo: { model: '', layout: '', notes: '' },
       devices: [],
       featureReads: [],
       analogTest: { attempted: false, success: false, enabledOn: [], reportsSeen: 0 },
+      listen: { attempted: false, durationMs: 0, reportsSeen: 0, stats: [] },
       rawLog: [],
       keyMapping: {},
       peaks: {},
       skipped: [],
       browserCodes: {},
-      rawDropped: 0
+      rawDropped: 0,
+      usbCapture: null
     };
   }
 
@@ -232,6 +276,17 @@
     return '0x' + n.toString(16).toUpperCase().padStart(4, '0');
   }
 
+  // Markdown table of report stream statistics; no lines when there are none.
+  function statsTable(stats) {
+    if (!stats || stats.length === 0) return [];
+    var out = ['', '| Source | Device | Report | Count | Length | Varying bytes |', '| --- | --- | --- | --- | --- | --- |'];
+    stats.forEach(function (s) {
+      out.push('| ' + s.source + ' | ' + s.device + ' | ' + s.reportId + ' | ' + s.count + ' | ' +
+        s.length + ' | ' + varyingBytes(s) + ' |');
+    });
+    return out;
+  }
+
   function buildIssueSummary(state) {
     var u = state.userInfo;
     var lines = [];
@@ -277,6 +332,31 @@
     lines.push('- Skipped (' + state.skipped.length + '): ' + (state.skipped.map(md).join(', ') || 'none'));
     lines.push('- Peak max: ' + (peakValues.length ? Math.max.apply(null, peakValues) : 'n/a'));
 
+    var listen = state.listen;
+    lines.push('', '### Listen mode', '');
+    if (!listen.attempted) {
+      lines.push('- Result: not attempted');
+    } else {
+      lines.push('- Reports seen: ' + listen.reportsSeen + ' in ' + (listen.durationMs / 1000).toFixed(1) + ' s');
+    }
+    lines = lines.concat(statsTable(listen.stats));
+
+    var usb = state.usbCapture;
+    lines.push('', '### USB capture', '');
+    if (!usb) {
+      lines.push('- None');
+    } else {
+      var matched = usb.matched.map(function (d) { return 'bus ' + d.bus + ' address ' + d.address; });
+      lines.push('- File: ' + md(usb.fileName));
+      lines.push('- Packets total: ' + usb.packetsTotal);
+      lines.push('- Matched: ' + (matched.join(', ') || 'none'));
+      lines.push('- Unique commands: ' + usb.commands.length);
+      usb.commands.slice(0, 10).forEach(function (c) {
+        lines.push('- OUT ' + c.transfer + ' ep ' + c.endpoint + ' ×' + c.count + ': `' + c.hex + '`');
+      });
+      lines = lines.concat(statsTable(usb.inStats));
+    }
+
     lines.push('', 'Please attach the downloaded JSON file to this issue.');
     return lines.join('\n');
   }
@@ -291,6 +371,8 @@
     parseAnalogReport: parseAnalogReport,
     pushRaw: pushRaw,
     newState: newState,
+    trackReport: trackReport,
+    varyingBytes: varyingBytes,
     buildKeyConfig: buildKeyConfig,
     buildExport: buildExport,
     buildIssueSummary: buildIssueSummary
