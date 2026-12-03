@@ -29,6 +29,24 @@ export interface AnalogSample { keyId: number; value: number; }
 export interface RawReport { t: number; device: number; reportId: number; hex: string; }
 export interface FeatureRead { device: number; reportId: number; hex?: string; error?: string; }
 
+// Byte statistics of one report stream, used by listen mode and by the USB capture.
+export interface ReportStats {
+  source: 'webhid' | 'usb';
+  device: number;            // webhid: device index; usb: USB address
+  reportId: number;          // webhid: report ID; usb: endpoint number
+  count: number;
+  length: number;            // longest payload seen
+  min: number[];             // per byte index, over the reports that reach that index
+  max: number[];
+}
+
+export interface ListenState {
+  attempted: boolean;
+  durationMs: number;        // total listening time, summed over start/stop
+  reportsSeen: number;
+  stats: ReportStats[];      // webhid streams seen while listening
+}
+
 export interface CaptureState {
   userInfo: { model: string; layout: string; notes: string };
   devices: DeviceInfo[];
@@ -40,6 +58,8 @@ export interface CaptureState {
   peaks: Record<string, number>;      // label -> max analog value seen
   skipped: string[];
   browserCodes: Record<string, string>; // label -> KeyboardEvent.code seen while mapping
+  listen: ListenState;
+  usbCapture: (import('./pcap').UsbCaptureSummary & { inStats: ReportStats[] }) | null;
 }
 
 export interface HECaptureAPI {
@@ -58,10 +78,14 @@ export interface HECaptureAPI {
   /** Append to state.rawLog respecting MAX_RAW_LOG. */
   pushRaw(state: CaptureState, entry: RawReport): void;
   newState(): CaptureState;
+  /** Adds one payload to the matching entry of `stats` (source+device+reportId), creating it if new. */
+  trackReport(stats: ReportStats[], source: 'webhid' | 'usb', device: number, reportId: number, bytes: Uint8Array): void;
+  /** Byte indices where min != max, written as ranges: "1-3, 7". "" if none. */
+  varyingBytes(s: ReportStats): string;
   /** Object with the same shape as the repo's key_config.json. */
   buildKeyConfig(state: CaptureState): object;
   /** Full export: { tool: "he-capture", version: 1, created_at, user_agent, state..., key_config }. */
   buildExport(state: CaptureState, userAgent: string, now: Date): object;
-  /** Markdown summary to paste into a GitHub issue. */
+  /** Markdown summary to paste into a GitHub issue. Includes "### Listen mode" and "### USB capture". */
   buildIssueSummary(state: CaptureState): string;
 }

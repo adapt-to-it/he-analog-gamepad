@@ -199,3 +199,39 @@ textarea:focus-visible {
   font-family: ui-monospace, Menlo, monospace;
   font-size: 0.85rem;
 }
+
+.steps {
+  padding-left: 1.4rem;
+}
+
+.steps li { margin: 0.5rem 0; }
+
+input[type="file"] {
+  max-width: 100%;
+  color: var(--muted);
+  font: inherit;
+}
+
+.table-wrap {
+  margin: 1rem 0;
+  overflow-x: auto;
+}
+
+.listen {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.listen th,
+.listen td {
+  padding: 0.35rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+
+.listen th {
+  color: var(--muted);
+  font-weight: 500;
+}
