@@ -27,7 +27,7 @@ import os
 import math
 
 from device_config import (
-    find_config_interface, load_device_ids, load_protocol, resolve_config_path,
+    find_config_interface, load_device_ids, load_protocol, resolve_config_path, send_command,
 )
 
 # ── Config ──────────────────────────────────────────────────────────
@@ -49,6 +49,7 @@ PREFIX = PROTOCOL["prefix"]
 BYTE_LO = PROTOCOL["analog_byte_lo"]
 BYTE_HI = PROTOCOL["analog_byte_hi"]
 KEY_ID_BYTE = PROTOCOL["key_id_byte"]
+KEEPALIVE_S = PROTOCOL["keepalive_s"]  # re-send ENABLE this often while analog mode is on
 
 hid_dll = ctypes.WinDLL('hid.dll')
 kernel32 = ctypes.WinDLL('kernel32.dll')
@@ -850,7 +851,8 @@ class GamepadApp:
                 self.opened_devices.append(d)
             except Exception:
                 pass
-        self.config_path = find_config_interface(self.opened_devices)
+        self.config_path = find_config_interface(
+            self.opened_devices, PROTOCOL["config_usage_page"], PROTOCOL["config_usage"])
         return bool(self.opened_devices)
 
     def _close_devices(self):
@@ -903,21 +905,14 @@ class GamepadApp:
             retries = self.enable_retries - 1
             self._send_enable()
             self.enable_retries = retries
+        elif self.active and KEEPALIVE_S and time.time() - self.enable_sent >= KEEPALIVE_S:
+            # Keyboards with a keep-alive (ASUS) leave analog mode unless ENABLE is renewed
+            self.enable_sent = time.time()
+            self._send_feature(ENABLE_CMD)
         self.root.after(self.WATCH_INTERVAL_MS, self._watch_device)
 
     def _send_feature(self, cmd):
-        if not self.config_path:
-            return False
-        h = kernel32.CreateFileW(self.config_path, 0xC0000000, 0x03, None, 3, 0, None)
-        if h == ctypes.c_void_p(-1).value:
-            return False
-        buf = (ctypes.c_byte * 65)()
-        buf[0] = 0
-        for i in range(64):
-            buf[i + 1] = cmd[i]
-        r = hid_dll.HidD_SetFeature(h, ctypes.byref(buf), 65)
-        kernel32.CloseHandle(h)
-        return bool(r)
+        return send_command(hid_dll, kernel32, self.config_path, cmd, PROTOCOL["transport"])
 
     def _hid_handler(self, data):
         if len(data) <= max(BYTE_LO, BYTE_HI, KEY_ID_BYTE):

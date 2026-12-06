@@ -20,6 +20,7 @@ Hall Effect keyboards measure how far you press each key. This app reads that va
 | Attack Shark R85 HE (PID `0x5029`) | Confirmed working ([#17](https://github.com/adapt-to-it/he-analog-gamepad/issues/17)) |
 | Attack Shark X98 HE (PID `0x5029`) | Confirmed working ([#4](https://github.com/adapt-to-it/he-analog-gamepad/issues/4)) |
 | Attack Shark X82 PRO HE | In development -- data needed ([#4](https://github.com/adapt-to-it/he-analog-gamepad/issues/4)) |
+| ASUS ROG Falcata (`0x0B05:0x1C2F`) | Experimental -- protocol decoded, only W mapped; run `key_mapper_gui.py` to map the other keys ([#19](https://github.com/adapt-to-it/he-analog-gamepad/issues/19)) |
 | Other Sonix-based HE keyboards | May work -- run the [capture page](#help-add-your-keyboard) and send us the files |
 
 The app detects the connected model automatically. Is your keyboard missing? See [Help add your keyboard](#help-add-your-keyboard).
@@ -253,6 +254,15 @@ Each model has a JSON config with its device IDs, protocol and key mapping:
 At startup both apps check `key_config.json` first, then every file in `devices/`, and use the first one whose VID and PID match the connected keyboard. The config sets the analog commands and the analog range (`analog_max`: 350 on the X68PRO HE, 730 on the X68HE, 700 on the X98 HE, 690 on the R68 HE).
 
 Some models share VID and PID: the X98 HE and the R68 HE are both `0x3151:0x5029`, but some keys have different IDs. Their configs store the USB product name in `device.product_name` ("Gaming Keyboard" and "R68HE"), and the apps pick the config whose product name matches. The capture page writes this field automatically.
+
+Keyboards that are not Sonix-based can describe their protocol with four more fields in `protocol` (the defaults are the Sonix values):
+
+| Field | Default | ROG Falcata |
+|-------|---------|-------------|
+| `transport` | `"feature"` (HID Feature Report) | `"output"` (HID Output Report) |
+| `config_usage_page`, `config_usage` | `0xFFFF`, `0x0002` | `0xFF00`, `0x0001` |
+| `keepalive_s` | `0` (never) | `25`: `enable_cmd` is sent again every 25 s while the gamepad is active |
+| `disable_cmd` | 64 bytes | `[]`: no command is sent |
 
 To add a model, save the `key_config.json` produced by the capture page as `devices/<model>.json`. No code changes are needed. You should not need to edit these files by hand.
 

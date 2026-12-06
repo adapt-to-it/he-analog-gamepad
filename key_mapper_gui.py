@@ -15,7 +15,7 @@ import json
 import os
 
 from device_config import (
-    find_config_interface, load_device_ids, load_protocol, resolve_config_path,
+    find_config_interface, load_device_ids, load_protocol, resolve_config_path, send_command,
 )
 
 # Pick the config that matches the plugged-in keyboard (key_config.json or devices/*.json).
@@ -32,6 +32,7 @@ PREFIX = PROTOCOL["prefix"]
 BYTE_LO = PROTOCOL["analog_byte_lo"]
 BYTE_HI = PROTOCOL["analog_byte_hi"]
 KEY_ID_BYTE = PROTOCOL["key_id_byte"]
+KEEPALIVE_S = PROTOCOL["keepalive_s"]  # re-send ENABLE this often while analog mode is on
 
 hid_dll = ctypes.WinDLL('hid.dll')
 kernel32 = ctypes.WinDLL('kernel32.dll')
@@ -214,7 +215,8 @@ class KeyMapperGUI:
                 self.opened_devices.append(d)
             except:
                 pass
-        self.config_path = find_config_interface(self.opened_devices)
+        self.config_path = find_config_interface(
+            self.opened_devices, PROTOCOL["config_usage_page"], PROTOCOL["config_usage"])
 
         n = len(self.opened_devices)
         self.status_label.config(
@@ -223,23 +225,11 @@ class KeyMapperGUI:
         )
 
     def _send_feature(self, cmd):
-        """Send feature report to config interface."""
-        if not self.config_path:
-            return False
-        handle = kernel32.CreateFileW(
-            self.config_path, 0xC0000000, 0x03, None, 3, 0, None
-        )
-        if handle == ctypes.c_void_p(-1).value:
-            return False
-        buf = (ctypes.c_byte * 65)()
-        buf[0] = 0
-        for i in range(64):
-            buf[i + 1] = cmd[i]
-        result = hid_dll.HidD_SetFeature(handle, ctypes.byref(buf), 65)
-        kernel32.CloseHandle(handle)
-        return bool(result)
+        """Send a command to the config interface."""
+        return send_command(hid_dll, kernel32, self.config_path, cmd, PROTOCOL["transport"])
 
     def _enable_analog(self):
+        self.enable_sent = time.time()
         if self._send_feature(ENABLE_CMD):
             self.analog_enabled = True
             return True
@@ -272,6 +262,10 @@ class KeyMapperGUI:
 
     def _update_loop(self):
         """Periodic UI update at ~30fps."""
+        # Keyboards with a keep-alive (ASUS) leave analog mode unless ENABLE is renewed
+        if (self.analog_enabled and KEEPALIVE_S
+                and time.time() - getattr(self, "enable_sent", 0) >= KEEPALIVE_S):
+            self._enable_analog()
         with self.data_lock:
             key_id = self.latest_key_id
             analog = self.latest_analog
