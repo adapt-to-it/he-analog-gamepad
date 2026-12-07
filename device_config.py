@@ -22,7 +22,8 @@ DEFAULT_PROTOCOL = {
     "key_id_byte": 4,
     "analog_max": 350,
     # How commands reach the keyboard: "feature" (HidD_SetFeature, Sonix) or
-    # "output" (HidD_SetOutputReport, e.g. ASUS ROG).
+    # "output" (WriteFile on the interrupt OUT endpoint, like WebHID sendReport;
+    # falls back to HidD_SetOutputReport; e.g. ASUS ROG).
     "transport": "feature",
     # HID usage of the interface that receives the commands.
     "config_usage_page": 0xFFFF,
@@ -149,13 +150,47 @@ def send_command(hid_dll, kernel32, path, cmd, transport):
     if not path:
         return False
     import ctypes
-    h = kernel32.CreateFileW(path, 0xC0000000, 0x03, None, 3, 0, None)
-    if h == ctypes.c_void_p(-1).value:
+    overlapped = 0x40000000 if transport == "output" else 0  # FILE_FLAG_OVERLAPPED
+    h = kernel32.CreateFileW(path, 0xC0000000, 0x03, None, 3, overlapped, None)
+    if h in (-1, ctypes.c_void_p(-1).value):
         return False
     buf = (ctypes.c_byte * 65)()
     for i in range(64):
         buf[i + 1] = ctypes.c_byte(cmd[i] & 0xFF).value
-    send = hid_dll.HidD_SetOutputReport if transport == "output" else hid_dll.HidD_SetFeature
-    r = send(h, ctypes.byref(buf), 65)
-    kernel32.CloseHandle(h)
-    return bool(r)
+    try:
+        if transport == "output":
+            # WriteFile goes to the interrupt OUT endpoint, like WebHID sendReport
+            # (ROG Gear Link). Some firmware ignores SET_REPORT on the control pipe.
+            if _write_report(kernel32, h, buf):
+                return True
+            return bool(hid_dll.HidD_SetOutputReport(h, ctypes.byref(buf), 65))
+        return bool(hid_dll.HidD_SetFeature(h, ctypes.byref(buf), 65))
+    finally:
+        kernel32.CloseHandle(h)
+
+
+def _write_report(kernel32, h, buf, timeout_ms=1000):
+    """Overlapped WriteFile of buf on h, waiting at most timeout_ms. Returns True on success."""
+    import ctypes
+
+    class OVERLAPPED(ctypes.Structure):
+        _fields_ = [("Internal", ctypes.c_size_t), ("InternalHigh", ctypes.c_size_t),
+                    ("Offset", ctypes.c_uint32), ("OffsetHigh", ctypes.c_uint32),
+                    ("hEvent", ctypes.c_void_p)]
+
+    ov = OVERLAPPED()
+    ov.hEvent = kernel32.CreateEventW(None, 1, 0, None)
+    if not ov.hEvent:
+        return False
+    try:
+        written = ctypes.c_uint32(0)
+        if kernel32.WriteFile(h, ctypes.byref(buf), len(buf), None, ctypes.byref(ov)):
+            return True
+        if kernel32.GetLastError() != 997:  # ERROR_IO_PENDING
+            return False
+        if kernel32.WaitForSingleObject(ov.hEvent, timeout_ms) != 0:  # WAIT_OBJECT_0
+            kernel32.CancelIo(h)
+            return False
+        return bool(kernel32.GetOverlappedResult(h, ctypes.byref(ov), ctypes.byref(written), 0))
+    finally:
+        kernel32.CloseHandle(ov.hEvent)

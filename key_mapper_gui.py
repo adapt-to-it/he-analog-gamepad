@@ -217,6 +217,13 @@ class KeyMapperGUI:
                 pass
         self.config_path = find_config_interface(
             self.opened_devices, PROTOCOL["config_usage_page"], PROTOCOL["config_usage"])
+        # Diagnostics for bug reports: which interfaces opened, where commands go
+        for d in self.opened_devices:
+            caps = getattr(d, "hid_caps", None)
+            page = f"0x{caps.usage_page:04X}/0x{caps.usage:04X}" if caps else "?"
+            print(f"[hid] opened {page} {d.device_path}")
+        print(f"[hid] {len(kbd_devs)} interfaces found, config channel: {self.config_path}")
+        self.seen_reports = set()
 
         n = len(self.opened_devices)
         self.status_label.config(
@@ -230,7 +237,9 @@ class KeyMapperGUI:
 
     def _enable_analog(self):
         self.enable_sent = time.time()
-        if self._send_feature(ENABLE_CMD):
+        ok = self._send_feature(ENABLE_CMD)
+        print(f"[hid] ENABLE via {PROTOCOL['transport']}: {'ok' if ok else 'FAILED'}")
+        if ok:
             self.analog_enabled = True
             return True
         return False
@@ -243,6 +252,10 @@ class KeyMapperGUI:
 
     def _hid_handler(self, data):
         """Handle incoming HID data."""
+        tag = tuple(data[:2])
+        if tag not in getattr(self, "seen_reports", {tag}):
+            self.seen_reports.add(tag)
+            print(f"[hid] first report {' '.join(f'{b:02x}' for b in data[:8])}")
         if len(data) <= max(BYTE_LO, BYTE_HI, KEY_ID_BYTE):
             return
         if data[0] != REPORT_ID or data[1] != PREFIX:

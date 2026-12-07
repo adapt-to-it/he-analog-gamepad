@@ -22,7 +22,12 @@ ctypes.WinDLL = lambda name: types.SimpleNamespace(
     timeBeginPeriod=lambda x: 0, timeEndPeriod=lambda x: 0,
     CreateFileW=lambda path, *a: path, CloseHandle=lambda h: 1,
     HidD_SetFeature=lambda h, buf, n: SENT.append(("feature", bytes(buf._obj)[1:3], h)) or 1,
-    HidD_SetOutputReport=lambda h, buf, n: SENT.append(("output", bytes(buf._obj)[1:3], h)) or 1)
+    HidD_SetOutputReport=lambda h, buf, n: SENT.append(("set-output", bytes(buf._obj)[1:3], h)) or 1,
+    # Overlapped WriteFile: completes immediately unless WRITE_OK is False
+    CreateEventW=lambda *a: 7, GetLastError=lambda: 5, WaitForSingleObject=lambda *a: 0,
+    CancelIo=lambda h: 1, GetOverlappedResult=lambda *a: 1,
+    WriteFile=lambda h, buf, n, w, ov: WRITE_OK and (SENT.append(("output", bytes(buf._obj)[1:3], h)) or 1))
+WRITE_OK = True
 
 
 class FakeDevice:
@@ -107,6 +112,12 @@ count = len(SENT)
 app._deactivate()
 check(len(SENT) == count, "deactivate sends no command")
 check(all(c == "output" for c, _, _ in SENT), "no feature report ever sent")
+
+# WriteFile failing: falls back to HidD_SetOutputReport
+WRITE_OK = False
+SENT.clear()
+app._send_feature(V.ENABLE_CMD)
+check(SENT == [("set-output", b"Qa", "ff00")], f"WriteFile failure falls back to SetOutputReport ({SENT})")
 
 app.running = False
 root.destroy()

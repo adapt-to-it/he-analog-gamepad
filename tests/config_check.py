@@ -70,10 +70,24 @@ check("sonix mi_02 fallback", find_config_interface([dev("x&mi_02", 0, 0)]) == "
 calls = []
 fake_hid = types.SimpleNamespace(HidD_SetFeature=lambda h, b, n: calls.append("feature") or 1,
                                  HidD_SetOutputReport=lambda h, b, n: calls.append("output") or 1)
-fake_k32 = types.SimpleNamespace(CreateFileW=lambda *a: 1, CloseHandle=lambda h: 1)
-check("output transport", send_command(fake_hid, fake_k32, "p", falcata["enable_cmd"], "output") and calls == ["output"])
+flags = []
+pending = {"error": 997, "wait": 0}  # WriteFile returns pending, then completes
+fake_k32 = types.SimpleNamespace(
+    CreateFileW=lambda path, acc, share, sec, disp, fl, tmpl: flags.append(fl) or 1,
+    CloseHandle=lambda h: 1, CreateEventW=lambda *a: 9, CancelIo=lambda h: calls.append("cancel"),
+    WriteFile=lambda *a: calls.append("write") and 0, GetLastError=lambda: pending["error"],
+    WaitForSingleObject=lambda *a: pending["wait"], GetOverlappedResult=lambda *a: 1)
+check("output transport uses overlapped WriteFile",
+      send_command(fake_hid, fake_k32, "p", falcata["enable_cmd"], "output")
+      and calls == ["write"] and flags == [0x40000000])
+pending["wait"] = 0x102  # WAIT_TIMEOUT
+calls.clear()
+check("write timeout cancels and falls back to SetOutputReport",
+      send_command(fake_hid, fake_k32, "p", falcata["enable_cmd"], "output")
+      and calls == ["write", "cancel", "output"])
+calls.clear()
 check("feature transport", send_command(fake_hid, fake_k32, "p", sonix["enable_cmd"], "feature") and calls[-1] == "feature")
-check("empty command sends nothing", send_command(fake_hid, fake_k32, "p", [], "output") and len(calls) == 2)
+check("empty command sends nothing", send_command(fake_hid, fake_k32, "p", [], "output") and len(calls) == 1)
 check("no path fails", not send_command(fake_hid, fake_k32, None, falcata["enable_cmd"], "output"))
 
 print(f"\n{failures} failure(s)")
