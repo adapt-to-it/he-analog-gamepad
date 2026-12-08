@@ -352,3 +352,28 @@ Windows only. The implementation relies on:
 - **Diagonal stick clamping:** The resultant magnitude of combined X/Y axis
   inputs is capped at 1.0 to enforce a circular deadzone and prevent corner
   over-extension on the virtual thumbstick.
+
+## 11. ASUS ROG Falcata (`0x0B05:0x1C2F`)
+
+Decoded from a ROG Gear Link WebHID log ([issue #19](https://github.com/adapt-to-it/he-analog-gamepad/issues/19)). Gear Link is a web page, so `tools/capture/webhid-intercept.js` records what it sends.
+
+| Interface | Role |
+|-----------|------|
+| Usage page `0xFF00`, usage `0x0001`, 64-byte input and output, report ID 0 | Command channel |
+| Usage page `0xFFC0` (with Consumer `0x000C`), report ID 3, 20 bytes | Analog and NKRO reports |
+
+**Enable.** Output report `51 61` followed by 62 zero bytes. The keyboard echoes it on the command channel, and analog reports start at once (12 ms in the log). Gear Link sends it again every 30 s; no disable command was seen, so the app sends nothing on deactivate and renews `enable_cmd` every 25 s (`keepalive_s`).
+
+**Analog report.** `7e <key> 00 <lo> <hi>` on report 3, one key per report, sent every 10-12 ms while the key moves and once with 0 on release. The value is the key travel in 0.01 mm, 0-350 (3.50 mm). With pywinusb indices (`byte[0]` = report ID): `prefix` 0x7E, `key_id_byte` 2, `analog_byte_lo` 4, `analog_byte_hi` 5.
+
+**Key IDs.** ASUS IDs differ from Sonix ones: W is `0x12`. Only W is confirmed; the others come from `key_mapper_gui.py`.
+
+**Other commands seen** (not used by the app):
+
+| Command | Meaning |
+|---------|---------|
+| `51 50 00 00 <lo>` | Set the actuation point, 0.01 mm (`c8` = 2.00 mm), sent between two `50 55` |
+| `25 xx 00 00 <key>` | Read per-key settings, e.g. `25 02` returns the actuation point (`96` = 1.50 mm) |
+| `12 14 02` | Read the serial number |
+
+Other reports on the command channel: `ff aa` (status, many per second) and `c0 82 70` (every 64 ms). Report 3 `71 ...` is a digital NKRO bitmap.

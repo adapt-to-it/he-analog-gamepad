@@ -15,7 +15,7 @@ import json
 import os
 
 from device_config import (
-    find_config_interface, load_device_ids, load_protocol, resolve_config_path,
+    find_config_interface, load_device_ids, load_protocol, resolve_config_path, send_command,
 )
 
 # Pick the config that matches the plugged-in keyboard (key_config.json or devices/*.json).
@@ -32,6 +32,7 @@ PREFIX = PROTOCOL["prefix"]
 BYTE_LO = PROTOCOL["analog_byte_lo"]
 BYTE_HI = PROTOCOL["analog_byte_hi"]
 KEY_ID_BYTE = PROTOCOL["key_id_byte"]
+KEEPALIVE_S = PROTOCOL["keepalive_s"]  # re-send ENABLE this often while analog mode is on
 
 hid_dll = ctypes.WinDLL('hid.dll')
 kernel32 = ctypes.WinDLL('kernel32.dll')
@@ -214,7 +215,15 @@ class KeyMapperGUI:
                 self.opened_devices.append(d)
             except:
                 pass
-        self.config_path = find_config_interface(self.opened_devices)
+        self.config_path = find_config_interface(
+            self.opened_devices, PROTOCOL["config_usage_page"], PROTOCOL["config_usage"])
+        # Diagnostics for bug reports: which interfaces opened, where commands go
+        for d in self.opened_devices:
+            caps = getattr(d, "hid_caps", None)
+            page = f"0x{caps.usage_page:04X}/0x{caps.usage:04X}" if caps else "?"
+            print(f"[hid] opened {page} {d.device_path}")
+        print(f"[hid] {len(kbd_devs)} interfaces found, config channel: {self.config_path}")
+        self.seen_reports = set()
 
         n = len(self.opened_devices)
         self.status_label.config(
@@ -223,24 +232,14 @@ class KeyMapperGUI:
         )
 
     def _send_feature(self, cmd):
-        """Send feature report to config interface."""
-        if not self.config_path:
-            return False
-        handle = kernel32.CreateFileW(
-            self.config_path, 0xC0000000, 0x03, None, 3, 0, None
-        )
-        if handle == ctypes.c_void_p(-1).value:
-            return False
-        buf = (ctypes.c_byte * 65)()
-        buf[0] = 0
-        for i in range(64):
-            buf[i + 1] = cmd[i]
-        result = hid_dll.HidD_SetFeature(handle, ctypes.byref(buf), 65)
-        kernel32.CloseHandle(handle)
-        return bool(result)
+        """Send a command to the config interface."""
+        return send_command(hid_dll, kernel32, self.config_path, cmd, PROTOCOL["transport"])
 
     def _enable_analog(self):
-        if self._send_feature(ENABLE_CMD):
+        self.enable_sent = time.time()
+        ok = self._send_feature(ENABLE_CMD)
+        print(f"[hid] ENABLE via {PROTOCOL['transport']}: {'ok' if ok else 'FAILED'}")
+        if ok:
             self.analog_enabled = True
             return True
         return False
@@ -253,6 +252,10 @@ class KeyMapperGUI:
 
     def _hid_handler(self, data):
         """Handle incoming HID data."""
+        tag = tuple(data[:2])
+        if tag not in getattr(self, "seen_reports", {tag}):
+            self.seen_reports.add(tag)
+            print(f"[hid] first report {' '.join(f'{b:02x}' for b in data[:8])}")
         if len(data) <= max(BYTE_LO, BYTE_HI, KEY_ID_BYTE):
             return
         if data[0] != REPORT_ID or data[1] != PREFIX:
@@ -272,6 +275,10 @@ class KeyMapperGUI:
 
     def _update_loop(self):
         """Periodic UI update at ~30fps."""
+        # Keyboards with a keep-alive (ASUS) leave analog mode unless ENABLE is renewed
+        if (self.analog_enabled and KEEPALIVE_S
+                and time.time() - getattr(self, "enable_sent", 0) >= KEEPALIVE_S):
+            self._enable_analog()
         with self.data_lock:
             key_id = self.latest_key_id
             analog = self.latest_analog
@@ -466,6 +473,18 @@ class KeyMapperGUI:
             text=f"COMPLETATO! {len(self.mapping)}/{len(ALL_KEYS)} tasti mappati. Premi SAVE."
         )
 
+    @staticmethod
+    def _saved_note():
+        """The protocol note of the current config file, or the default one."""
+        try:
+            with open(CONFIG_PATH) as f:
+                note = json.load(f)["protocol"]["note"]
+            if isinstance(note, str) and note:
+                return note
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return "pywinusb byte indices (byte[0]=report_id)"
+
     def _save_config(self):
         """Save the mapping to JSON config file."""
         config = {
@@ -476,17 +495,10 @@ class KeyMapperGUI:
                 "vid_int": VID,
                 "pid_int": PID,
             },
-            "protocol": {
-                "enable_cmd": ENABLE_CMD,
-                "disable_cmd": DISABLE_CMD,
-                "report_id": REPORT_ID,
-                "prefix": PREFIX,
-                "analog_byte_lo": BYTE_LO,
-                "analog_byte_hi": BYTE_HI,
-                "key_id_byte": KEY_ID_BYTE,
-                "analog_max": self.max_peak or PROTOCOL["analog_max"],
-                "note": "pywinusb byte indices (byte[0]=report_id)"
-            },
+            # Every protocol field the app loaded (transport, config interface,
+            # keep-alive...), not only the Sonix ones: virtual_gamepad.py reads this file.
+            "protocol": dict(PROTOCOL, analog_max=self.max_peak or PROTOCOL["analog_max"],
+                             note=self._saved_note()),
             "key_mapping": self.mapping,
             "reverse_mapping": {v: k for k, v in self.mapping.items()},
             "unmapped_keys": [k for k in ALL_KEYS if k not in self.mapping],
