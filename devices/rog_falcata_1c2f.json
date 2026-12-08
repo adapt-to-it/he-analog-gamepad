@@ -88,10 +88,16 @@
     "note": "From ROG Gear Link (issue #19). Enable = output report 51 61 on usage page 0xFF00; Gear Link renews it every 30 s, no disable command seen. Analog: report 3 on 0xFFC0, 7e <key> 00 <lo> <hi>, 0.01 mm, max 350. pywinusb byte indices (byte[0]=report_id)."
   },
   "key_mapping": {
-    "W": 18
+    "W": 18,
+    "A": 31,
+    "S": 32,
+    "D": 33
   },
   "reverse_mapping": {
-    "18": "W"
+    "18": "W",
+    "31": "A",
+    "32": "S",
+    "33": "D"
   },
   "unmapped_keys": [],
   "timestamp": "2026-12-06 00:00:00",

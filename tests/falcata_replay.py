@@ -121,5 +121,25 @@ check(SENT == [("set-output", b"Qa", "ff00")], f"WriteFile failure falls back to
 
 app.running = False
 root.destroy()
+
+# key_mapper_gui saving the mapping keeps the ASUS protocol (issue #19: the saved
+# file lost "transport", so virtual_gamepad sent a feature report and showed ENABLE FAILED)
+import json  # noqa: E402
+import shutil  # noqa: E402
+import key_mapper_gui as K  # noqa: E402
+from device_config import load_protocol  # noqa: E402
+
+saved_path = os.path.join(tempfile.mkdtemp(), "rog_falcata_1c2f.json")
+shutil.copy(os.path.join(ROOT, "devices", "rog_falcata_1c2f.json"), saved_path)
+original = load_protocol(saved_path)
+K.CONFIG_PATH = saved_path
+K.messagebox.showinfo = lambda *a, **k: None
+mapper = types.SimpleNamespace(mapping={"W": 18, "A": 31}, max_peak=350,
+                               instr_label=types.SimpleNamespace(config=lambda **k: None),
+                               _saved_note=K.KeyMapperGUI._saved_note)
+K.KeyMapperGUI._save_config(mapper)
+check(load_protocol(saved_path) == original, "mapper save keeps every protocol field")
+saved_note = json.load(open(saved_path))["protocol"]["note"]
+check(saved_note.startswith("From ROG Gear Link"), "mapper save keeps the protocol note")
 print(f"\n{len(failures)} failure(s)")
 sys.exit(1 if failures else 0)

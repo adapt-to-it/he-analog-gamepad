@@ -473,6 +473,18 @@ class KeyMapperGUI:
             text=f"COMPLETATO! {len(self.mapping)}/{len(ALL_KEYS)} tasti mappati. Premi SAVE."
         )
 
+    @staticmethod
+    def _saved_note():
+        """The protocol note of the current config file, or the default one."""
+        try:
+            with open(CONFIG_PATH) as f:
+                note = json.load(f)["protocol"]["note"]
+            if isinstance(note, str) and note:
+                return note
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return "pywinusb byte indices (byte[0]=report_id)"
+
     def _save_config(self):
         """Save the mapping to JSON config file."""
         config = {
@@ -483,17 +495,10 @@ class KeyMapperGUI:
                 "vid_int": VID,
                 "pid_int": PID,
             },
-            "protocol": {
-                "enable_cmd": ENABLE_CMD,
-                "disable_cmd": DISABLE_CMD,
-                "report_id": REPORT_ID,
-                "prefix": PREFIX,
-                "analog_byte_lo": BYTE_LO,
-                "analog_byte_hi": BYTE_HI,
-                "key_id_byte": KEY_ID_BYTE,
-                "analog_max": self.max_peak or PROTOCOL["analog_max"],
-                "note": "pywinusb byte indices (byte[0]=report_id)"
-            },
+            # Every protocol field the app loaded (transport, config interface,
+            # keep-alive...), not only the Sonix ones: virtual_gamepad.py reads this file.
+            "protocol": dict(PROTOCOL, analog_max=self.max_peak or PROTOCOL["analog_max"],
+                             note=self._saved_note()),
             "key_mapping": self.mapping,
             "reverse_mapping": {v: k for k, v in self.mapping.items()},
             "unmapped_keys": [k for k in ALL_KEYS if k not in self.mapping],
